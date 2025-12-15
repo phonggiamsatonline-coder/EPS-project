@@ -3,6 +3,9 @@ import pandas as pd
 import requests
 from bs4 import BeautifulSoup
 from sqlalchemy import create_engine, text
+import requests
+import urllib3
+from requests_ntlm import HttpNtlmAuth
 def pgconnect(credential_filepath, db_schema="public"):
     with open(credential_filepath) as f:
         db_conn_dict = json.load(f)
@@ -31,9 +34,95 @@ def query(conn, sqlcmd, args=None, df=True):
     except Exception as e:
         print("Error encountered: ", e, sep='\n')
     return result
+
+def recursivge_dict_lookup(node, key):
+    """Recursively find all values for key in nested JSON."""
+    if isinstance(node, list):
+        for i in node:
+            yield from recursivge_dict_lookup(i, key)
+    elif isinstance(node, dict):
+        if key in node:
+            yield node[key]
+        for j in node.values():
+            yield from recursivge_dict_lookup(j, key)
 def main():
-    response = requests.get('https://10.32.194.4/PIVision/#/')
-    print(response.json())
+    # -----------------------------
+    # CONFIG
+    # -----------------------------
+    BASE_URL = "https://10.32.194.4/piwebapi"
+
+    # If PI uses Windows Auth (most common)
+    USERNAME = "MONGDUONG01PIAF"   
+    PASSWORD = "AccountForReadOnly@MD1"          
+
+    # Disable SSL warnings (internal PI certs)
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+    session = requests.Session()
+    session.verify = False
+    session.auth = HttpNtlmAuth(USERNAME, PASSWORD)
+
+    # -----------------------------
+    # HELPER FUNCTION
+    # -----------------------------
+    def get(endpoint, params=None):
+        url = BASE_URL + endpoint
+        r = session.get(url, params=params)
+        r.raise_for_status()
+        return r.json()
+
+    # -----------------------------
+    # 1. ASSET SERVERS
+    # -----------------------------
+    asset_servers = get("/assetservers")
+    asset_server_webid = asset_servers["Items"][0]["WebId"]
+
+    # -----------------------------
+    # 2. ASSET DATABASES
+    # -----------------------------
+    databases = get(f"/assetservers/{asset_server_webid}/assetdatabases")
+    early_warning_system_id = databases["Items"][5]["WebId"]
+
+    # -----------------------------
+    # 4. ELEMENTS
+
+    # -----------------------------
+    elements = get("/elements", params={
+        "databaseWebId": early_warning_system_id,
+        "maxCount": 5
+    })
+
+    print("\nElements (sample):")
+    for el in elements["Items"]:
+        print(f"- {el['Name']} | WebId={el['WebId']}")
+
+    element_webid = elements["Items"][0]["WebId"]
+
+    # -----------------------------
+    # 5. ATTRIBUTES
+    # -----------------------------
+    attributes = get("/attributes", params={
+        "elementWebId": element_webid
+    })
+
+    print("\nAttributes:")
+    for attr in attributes["Items"]:
+        print(f"- {attr['Name']} | WebId={attr['WebId']}")
+
+    attribute_webid = attributes["Items"][0]["WebId"]
+
+    # -----------------------------
+    # 6. READ DATA (STREAM)
+    # -----------------------------
+    recorded = get(f"/streams/{attribute_webid}/recorded", params={
+        "startTime": "*-1h",
+        "endTime": "*",
+        "maxCount": 10
+    })
+
+    print("\nRecorded Values (last 1 hour):")
+    for item in recorded["Items"]:
+        print(item["Timestamp"], "=", item["Value"])
 
 
 if __name__ == "__main__":
